@@ -3,7 +3,7 @@
 Stdlib only. Token from BOT_TOKEN env var. Health server on PORT.
 Signal logic mirrors VHABUK-Indicator.pine, threshold score>=3, diff>=2.
 """
-import os, json, time, threading, urllib.request, urllib.parse
+import os, json, time, threading, urllib.request, urllib.parse, zlib, struct, uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timezone, timedelta
 
@@ -191,9 +191,10 @@ def fmt_price(key, p):
         return f"{p:.3f}"
     return f"{p:.5f}"
 
-def signal_message(key):
+def signal_message(key, candles=None):
     label = ASSETS[key][0]
-    candles = fetch_candles(key)
+    if candles is None:
+        candles = fetch_candles(key)
     if not candles:
         return f"\u26a0\ufe0f <b>{label}</b>\nNo data now. Try again."
     now = int(time.time())
@@ -211,6 +212,153 @@ def signal_message(key):
     return (f"\U0001f4ca <b>{label}</b>\n"
             f"{emoji} Next candle: <b>{r['signal']}</b>\n"
             f"Price: <b>{fmt_price(key, r['price'])}</b> \u00b7 \U0001f550 {candle_time}")
+
+# ── Chart image (pure stdlib PNG) ────────────────────────────────────
+_FONT = {
+ "A":("01110","10001","10001","11111","10001","10001","10001"),
+ "B":("11110","10001","10001","11110","10001","10001","11110"),
+ "C":("01110","10001","10000","10000","10000","10001","01110"),
+ "D":("11100","10010","10001","10001","10001","10010","11100"),
+ "E":("11111","10000","10000","11110","10000","10000","11111"),
+ "F":("11111","10000","10000","11110","10000","10000","10000"),
+ "G":("01110","10001","10000","10111","10001","10001","01111"),
+ "H":("10001","10001","10001","11111","10001","10001","10001"),
+ "I":("01110","00100","00100","00100","00100","00100","01110"),
+ "J":("00111","00010","00010","00010","00010","10010","01100"),
+ "K":("10001","10010","10100","11000","10100","10010","10001"),
+ "L":("10000","10000","10000","10000","10000","10000","11111"),
+ "M":("10001","11011","10101","10101","10001","10001","10001"),
+ "N":("10001","11001","10101","10011","10001","10001","10001"),
+ "O":("01110","10001","10001","10001","10001","10001","01110"),
+ "P":("11110","10001","10001","11110","10000","10000","10000"),
+ "Q":("01110","10001","10001","10001","10101","10010","01101"),
+ "R":("11110","10001","10001","11110","10100","10010","10001"),
+ "S":("01111","10000","10000","01110","00001","00001","11110"),
+ "T":("11111","00100","00100","00100","00100","00100","00100"),
+ "U":("10001","10001","10001","10001","10001","10001","01110"),
+ "V":("10001","10001","10001","10001","10001","01010","00100"),
+ "W":("10001","10001","10001","10101","10101","10101","01010"),
+ "X":("10001","01010","00100","00100","00100","01010","10001"),
+ "Y":("10001","10001","01010","00100","00100","00100","00100"),
+ "Z":("11111","00001","00010","00100","01000","10000","11111"),
+ "0":("01110","10001","10011","10101","11001","10001","01110"),
+ "1":("00100","01100","00100","00100","00100","00100","01110"),
+ "2":("01110","10001","00001","00010","00100","01000","11111"),
+ "3":("11111","00010","00100","00010","00001","10001","01110"),
+ "4":("00010","00110","01010","10010","11111","00010","00010"),
+ "5":("11111","10000","11110","00001","00001","10001","01110"),
+ "6":("00110","01000","10000","11110","10001","10001","01110"),
+ "7":("11111","00001","00010","00100","01000","01000","01000"),
+ "8":("01110","10001","10001","01110","10001","10001","01110"),
+ "9":("01110","10001","10001","01111","00001","00010","01100"),
+ "/":("00001","00010","00010","00100","01000","01000","10000"),
+ ".":("00000","00000","00000","00000","00000","01100","01100"),
+ ":":("00000","01100","01100","00000","01100","01100","00000"),
+ "-":("00000","00000","00000","01110","00000","00000","00000"),
+ " ":("00000",)*7,
+}
+
+def _png(w, h, px):
+    raw = b"".join(b"\x00" + bytes(px[y*w*3:(y+1)*w*3]) for y in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t+d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6))
+            + chunk(b"IEND", b""))
+
+def chart_png(key, candles):
+    """Candlestick PNG from real fetched 1m candles (last ~40)."""
+    # Trim flat filler candles feeds repeat after market close (keep 1).
+    trimmed = list(candles)
+    while len(trimmed) > 41 and trimmed[-2][2] == trimmed[-2][3] == trimmed[-1][4]:
+        trimmed.pop()
+    data = trimmed[-40:]
+    W, H = 960, 540
+    px = bytearray(W*H*3)
+    def rect(x0, y0, x1, y1, col):
+        x0, x1 = max(0, x0), min(W-1, x1)
+        y0, y1 = max(0, y0), min(H-1, y1)
+        row = bytes(col) * (x1-x0+1)
+        for y in range(y0, y1+1):
+            i = (y*W+x0)*3
+            px[i:i+len(row)] = row
+    # dark premium gradient background
+    for y in range(H):
+        t = y/H
+        rect(0, y, W-1, y, (int(8+10*t), int(14+12*t), int(28+22*t)))
+    def text(x, y, s, scale, col):
+        for ch in s.upper():
+            g = _FONT.get(ch, _FONT[" "])
+            for ry, line in enumerate(g):
+                for rx, bit in enumerate(line):
+                    if bit == "1":
+                        rect(x+rx*scale, y+ry*scale, x+rx*scale+scale-1, y+ry*scale+scale-1, col)
+            x += 6*scale
+        return x
+    label = ASSETS[key][0]
+    price = data[-1][4]
+    tstr = datetime.fromtimestamp(data[-1][0], DHAKA).strftime("%I:%M %p").lstrip("0")
+    text(36, 28, label, 5, (255, 255, 255))
+    text(36, 78, fmt_price(key, price) + "   " + tstr, 3, (125, 211, 252))
+    # plot area
+    x0, x1, y0, y1 = 36, W-36, 130, H-36
+    hi = max(c[2] for c in data); lo = min(c[3] for c in data)
+    pad = (hi-lo)*0.08 or hi*0.001 or 1e-6
+    hi += pad; lo -= pad
+    for i in range(6):
+        gy = y0 + (y1-y0)*i//5
+        rect(x0, gy, x1, gy, (30, 45, 75))
+    def Y(p):
+        return int(y0 + (hi-p)/(hi-lo)*(y1-y0))
+    slot = (x1-x0)/len(data)
+    bw = max(4, int(slot*0.62))
+    for i, c in enumerate(data):
+        cx = int(x0 + slot*i + slot/2)
+        green = c[4] >= c[1]
+        col = (34, 197, 94) if green else (239, 68, 68)
+        rect(cx, Y(c[2]), cx+1, Y(c[3]), col)  # wick
+        top, bot = Y(max(c[1], c[4])), Y(min(c[1], c[4]))
+        rect(cx-bw//2, top, cx-bw//2+bw-1, max(bot, top+5), col)  # body
+    # last-price line
+    ly = Y(price)
+    for x in range(x0, x1, 14):
+        rect(x, ly, min(x+7, x1), ly, (250, 204, 21))
+    return _png(W, H, px)
+
+def tg_photo(chat_id, png, caption):
+    boundary = "----vhabuk" + uuid.uuid4().hex
+    parts = []
+    def field(name, value):
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode())
+    field("chat_id", str(chat_id))
+    field("caption", caption)
+    field("parse_mode", "HTML")
+    field("reply_markup", json.dumps(menu_keyboard()))
+    parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"chart.png\"\r\nContent-Type: image/png\r\n\r\n".encode() + png + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+        data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=35) as r:
+        return json.loads(r.read().decode())
+
+def send_signal(chat_id, key):
+    try:
+        candles = fetch_candles(key)
+        caption = signal_message(key, candles)
+    except Exception:
+        tg("sendMessage", {"chat_id": chat_id, "text": "\u26a0\ufe0f Try again in a moment.",
+                           "parse_mode": "HTML", "reply_markup": menu_keyboard()})
+        return
+    try:
+        if not candles:
+            raise ValueError("no candles")
+        tg_photo(chat_id, chart_png(key, candles), caption)
+    except Exception as e:
+        print("photo error:", e)
+        tg("sendMessage", {"chat_id": chat_id, "text": caption, "parse_mode": "HTML",
+                           "reply_markup": menu_keyboard()})
 
 # ── Telegram ─────────────────────────────────────────────────────────────
 def tg(method, payload):
@@ -256,13 +404,7 @@ def handle_update(u):
         except Exception:
             pass
         if data.startswith("sig:"):
-            key = data[4:]
-            try:
-                text = signal_message(key)
-            except Exception as e:
-                text = "\u26a0\ufe0f Try again in a moment."
-            tg("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
-                               "reply_markup": menu_keyboard()})
+            send_signal(chat_id, data[4:])
         return
     msg = u.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
@@ -277,12 +419,7 @@ def handle_update(u):
     clean = "".join(ch for ch in text.upper() if ch.isalpha() or ch == "/")
     for key in ORDER:
         if clean == ASSETS[key][0]:
-            try:
-                reply = signal_message(key)
-            except Exception:
-                reply = "\u26a0\ufe0f Try again in a moment."
-            tg("sendMessage", {"chat_id": chat_id, "text": reply, "parse_mode": "HTML",
-                               "reply_markup": menu_keyboard()})
+            send_signal(chat_id, key)
             return
 
 class Health(BaseHTTPRequestHandler):
