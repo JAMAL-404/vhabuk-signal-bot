@@ -3,7 +3,7 @@
 Stdlib only. Token from BOT_TOKEN env var. Health server on PORT.
 Signal logic mirrors VHABUK-Indicator.pine, threshold score>=3, diff>=2.
 """
-import os, json, time, threading, urllib.request, urllib.parse
+import os, json, time, threading, urllib.request, urllib.parse, secrets, string
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timezone, timedelta
 
@@ -253,34 +253,150 @@ def record_user(user):
     except Exception as e:
         print("users.json error:", e)
 
+
+# ── Owner approval + license keys ────────────────────────────────────────
+OWNER_USERNAME = "regular_facebook"
+OWNER_ID_ENV = os.environ.get("OWNER_ID", "").strip()
+def _load(fn, default):
+    try: return json.load(open(fn))
+    except Exception: return default
+def _save(fn, data):
+    try: json.dump(data, open(fn, "w"), indent=1)
+    except Exception as e: print(fn, "error:", e)
+def is_owner(user):
+    if not user: return False
+    if (user.get("username") or "").lower() == OWNER_USERNAME: return True
+    return bool(OWNER_ID_ENV and str(user.get("id")) == OWNER_ID_ENV)
+def owner_chat_id():
+    if OWNER_ID_ENV: return int(OWNER_ID_ENV)
+    return _load("owner.json", {}).get("chat_id")
+def remember_owner(user, chat_id):
+    if is_owner(user):
+        _save("owner.json", {"chat_id": chat_id, "id": user.get("id")})
+        flush_pending()
+def approved_users(): return _load("approved.json", {})
+def is_approved(user):
+    return is_owner(user) or str((user or {}).get("id")) in approved_users()
+def approve_user(uid, info=None):
+    a = approved_users(); a[str(uid)] = info or {}; _save("approved.json", a)
+    pend = _load("pending.json", {}); pend.pop(str(uid), None); _save("pending.json", pend)
+def request_approval(user, chat_id):
+    uid = str(user.get("id"))
+    pend = _load("pending.json", {})
+    already = uid in pend
+    pend[uid] = {"name": user.get("first_name",""), "username": user.get("username",""), "chat_id": chat_id}
+    _save("pending.json", pend)
+    tg("sendMessage", {"chat_id": chat_id, "text": "\u23f3 Waiting for owner approval\nOr send your license key."})
+    if not already:
+        notify_owner(user)
+def notify_owner(user):
+    oc = owner_chat_id()
+    if not oc: return
+    uid = user.get("id"); un = user.get("username")
+    txt = (f"\U0001f514 <b>New user</b>\n{user.get('first_name','')} "
+           f"{('@'+un) if un else ''}\nID: <code>{uid}</code>")
+    kb = {"inline_keyboard": [[
+        {"text": "\u2705 APPROVE", "callback_data": f"approve:{uid}", "style": "success"},
+        {"text": "\u274c REJECT", "callback_data": f"reject:{uid}", "style": "danger"}]]}
+    try: tg("sendMessage", {"chat_id": oc, "text": txt, "parse_mode": "HTML", "reply_markup": kb})
+    except Exception as e: print("notify owner error:", e)
+def flush_pending():
+    for uid, info in list(_load("pending.json", {}).items()):
+        notify_owner({"id": int(uid), "first_name": info.get("name",""), "username": info.get("username","")})
+def make_key():
+    part = lambda: "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(4))
+    return f"VHABUK-{part()}-{part()}"
+def try_key(user, chat_id, text):
+    key = text.strip().upper()
+    if not key.startswith("VHABUK-"): return False
+    keys = _load("keys.json", [])
+    if key in keys:
+        keys.remove(key); _save("keys.json", keys)
+        approve_user(user.get("id"), {"name": user.get("first_name",""), "username": user.get("username",""), "via": "key"})
+        tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 Approved! /start", "reply_markup": menu_keyboard()})
+    else:
+        tg("sendMessage", {"chat_id": chat_id, "text": "\u274c Invalid key"})
+    return True
+
 WELCOME = "\U0001f4ca <b>VHABUK SIGNAL</b>\nTap an asset \U0001f447"
 
 def handle_update(u):
     if "callback_query" in u:
         cq = u["callback_query"]
+        user = cq.get("from") or {}
         chat_id = cq["message"]["chat"]["id"]
         data = cq.get("data", "")
-        try:
-            tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Checking..."})
-        except Exception:
-            pass
+        remember_owner(user, chat_id)
+        def answer(t):
+            try: tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": t})
+            except Exception: pass
+        if data.startswith(("approve:", "reject:")):
+            if not is_owner(user):
+                answer("Owner only"); return
+            uid = data.split(":", 1)[1]
+            pend = _load("pending.json", {}); info = pend.pop(uid, {}); _save("pending.json", pend)
+            if data.startswith("approve:"):
+                approve_user(uid, info)
+                answer("Approved \u2705")
+                try: tg("sendMessage", {"chat_id": int(uid), "text": "\u2705 Approved! /start", "reply_markup": menu_keyboard()})
+                except Exception: pass
+            else:
+                answer("Rejected \u274c")
+                try: tg("sendMessage", {"chat_id": int(uid), "text": "\u274c Rejected by owner"})
+                except Exception: pass
+            return
+        answer("Checking...")
         if data.startswith("sig:"):
-            send_signal(chat_id, data[4:])
+            if is_approved(user): send_signal(chat_id, data[4:])
+            else: request_approval(user, chat_id)
         return
     msg = u.get("message") or {}
+    user = msg.get("from") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     text = (msg.get("text") or "").strip()
     if not chat_id:
         return
+    remember_owner(user, chat_id)
+    # owner commands
+    if is_owner(user):
+        if text.startswith("/key") and not text.startswith("/keys"):
+            keys = _load("keys.json", []); k = make_key(); keys.append(k); _save("keys.json", keys)
+            tg("sendMessage", {"chat_id": chat_id, "text": f"\U0001f511 <code>{k}</code>", "parse_mode": "HTML"})
+            return
+        if text.startswith("/keys"):
+            keys = _load("keys.json", [])
+            tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f511 Unused keys: " + str(len(keys)) + ("\n" + "\n".join(keys) if keys else "")})
+            return
+        if text.startswith("/users"):
+            a = approved_users()
+            lines = [f"\U0001f465 Approved: {len(a)}"] + [f"{v.get('name','')} @{v.get('username','')} · {k}" for k, v in a.items()]
+            tg("sendMessage", {"chat_id": chat_id, "text": "\n".join(lines)})
+            return
+        if text.startswith("/remove"):
+            parts = text.split()
+            if len(parts) > 1:
+                a = approved_users(); a.pop(parts[1], None); _save("approved.json", a)
+                tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 Removed " + parts[1]})
+            return
+        if text.startswith("/pending"):
+            flush_pending()
+            tg("sendMessage", {"chat_id": chat_id, "text": "\u23f3 Pending: " + str(len(_load("pending.json", {})))})
+            return
+    if try_key(user, chat_id, text):
+        return
     if text.startswith("/start") or text.startswith("/signal"):
-        record_user(msg.get("from") or {})
-        tg("sendMessage", {"chat_id": chat_id, "text": WELCOME, "parse_mode": "HTML",
-                           "reply_markup": menu_keyboard()})
+        record_user(user)
+        if is_approved(user):
+            tg("sendMessage", {"chat_id": chat_id, "text": WELCOME, "parse_mode": "HTML",
+                               "reply_markup": menu_keyboard()})
+        else:
+            request_approval(user, chat_id)
         return
     clean = "".join(ch for ch in text.upper() if ch.isalpha() or ch == "/")
     for key in ORDER:
         if clean == ASSETS[key][0]:
-            send_signal(chat_id, key)
+            if is_approved(user): send_signal(chat_id, key)
+            else: request_approval(user, chat_id)
             return
 
 class Health(BaseHTTPRequestHandler):
