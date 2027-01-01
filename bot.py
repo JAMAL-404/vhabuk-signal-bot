@@ -144,34 +144,27 @@ def fmt_price(key, p):
     return f"{p:.5f}"
 
 def signal_message(key):
-    label, kind, sym, source = ASSETS[key]
+    label = ASSETS[key][0]
     candles = fetch_candles(key)
     if not candles:
-        return f"\u26a0\ufe0f {label}: no data from {source} right now. Try again."
+        return f"\u26a0\ufe0f <b>{label}</b>\nNo data now. Try again."
     now = int(time.time())
     closed = [c for c in candles if c[0] + 60 <= now]
     last_closed_ts = closed[-1][0] if closed else candles[-1][0]
-    last_time = datetime.fromtimestamp(last_closed_ts, DHAKA).strftime("%d %b %Y, %I:%M %p")
+    last_time = datetime.fromtimestamp(last_closed_ts, DHAKA).strftime("%I:%M %p")
     if now - (last_closed_ts + 60) > STALE_SECONDS:
-        return (f"\U0001f512 {label} \u2014 MARKET CLOSED / STALE\n"
-                f"Last 1m candle: {last_time} (Asia/Dhaka)\n"
-                f"Last price: {fmt_price(key, candles[-1][4])}\n"
-                f"Source: {source}\n"
-                f"No signal while market is closed. Real market only, no OTC.")
+        return (f"\U0001f512 <b>{label}</b>\n"
+                f"Market closed \u00b7 {fmt_price(key, candles[-1][4])} \u00b7 {last_time}")
     r = vhabuk(candles)
     candle_time = datetime.fromtimestamp(r["candle_ts"], DHAKA).strftime("%I:%M %p")
     emoji = "\U0001f7e2" if r["signal"].startswith("UP") else "\U0001f534" if r["signal"].startswith("DOWN") else "\u23f3"
-    msg = (f"{emoji} {label} \u2014 VHABUK SIGNAL\n"
-           f"Signal: {r['signal']}\n"
-           f"Price: {fmt_price(key, r['price'])}\n"
-           f"Trend: {r['trend']} (EMA 9/21)\n"
-           f"UP score: {r['up']} | DOWN score: {r['down']}\n"
-           f"Based on closed 1m candle: {candle_time} (Asia/Dhaka)\n"
-           f"Source: {source}\n")
-    if r["doji"]:
-        msg += "Note: last candle is Doji.\n"
-    msg += "\u26a0\ufe0f Rule-based signal, win is not guaranteed. Demo first."
-    return msg
+    return (f"\U0001f4ca <b>{label}</b>\n"
+            f"{emoji} <b>{r['signal']}</b>\n\n"
+            f"Price: <b>{fmt_price(key, r['price'])}</b>\n"
+            f"Trend: {r['trend'].title()}\n"
+            f"Score: UP {r['up']} \u00b7 DOWN {r['down']}\n"
+            f"\U0001f550 {candle_time}\n\n"
+            f"<i>Demo first \u00b7 win not guaranteed</i>")
 
 # ── Telegram ─────────────────────────────────────────────────────────────
 def tg(method, payload):
@@ -205,9 +198,7 @@ def record_user(user):
     except Exception as e:
         print("users.json error:", e)
 
-WELCOME = ("\U0001f4ca VHABUK SIGNAL BOT\n"
-           "Real market only, no OTC.\n"
-           "Tap an asset to get its live VHABUK signal (1m):")
+WELCOME = "\U0001f4ca <b>VHABUK SIGNAL</b>\nTap an asset \U0001f447"
 
 def handle_update(u):
     if "callback_query" in u:
@@ -215,7 +206,7 @@ def handle_update(u):
         chat_id = cq["message"]["chat"]["id"]
         data = cq.get("data", "")
         try:
-            tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Checking market..."})
+            tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Checking..."})
         except Exception:
             pass
         if data.startswith("sig:"):
@@ -223,8 +214,8 @@ def handle_update(u):
             try:
                 text = signal_message(key)
             except Exception as e:
-                text = f"\u26a0\ufe0f Could not fetch data right now. Try again in a moment. ({e})"
-            tg("sendMessage", {"chat_id": chat_id, "text": text,
+                text = "\u26a0\ufe0f Try again in a moment."
+            tg("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
                                "reply_markup": menu_keyboard()})
         return
     msg = u.get("message") or {}
@@ -234,7 +225,7 @@ def handle_update(u):
         return
     if text.startswith("/start") or text.startswith("/signal"):
         record_user(msg.get("from") or {})
-        tg("sendMessage", {"chat_id": chat_id, "text": WELCOME,
+        tg("sendMessage", {"chat_id": chat_id, "text": WELCOME, "parse_mode": "HTML",
                            "reply_markup": menu_keyboard()})
 
 class Health(BaseHTTPRequestHandler):
