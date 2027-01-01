@@ -278,10 +278,16 @@ def approved_users(): return _load("approved.json", {})
 def is_approved(user):
     return is_owner(user) or str((user or {}).get("id")) in approved_users()
 def approve_user(uid, info=None):
-    a = approved_users(); a[str(uid)] = info or {}; _save("approved.json", a)
+    a = approved_users()
+    merged = dict(a.get(str(uid)) or {}); merged.update(info or {})
+    a[str(uid)] = merged; _save("approved.json", a)
     pend = _load("pending.json", {}); pend.pop(str(uid), None); _save("pending.json", pend)
     keys = load_keys()
-    keys = {k: v for k, v in keys.items() if str(v.get("uid") or "") != str(uid)}
+    for v in keys.values():
+        if str(v.get("uid") or "") == str(uid) and not v.get("used"):
+            v["used"] = True
+            if merged.get("name"): v["name"] = merged["name"]
+            if merged.get("username"): v["username"] = merged["username"]
     _save("keys.json", keys)
 def request_approval(user, chat_id):
     uid = str(user.get("id"))
@@ -290,6 +296,10 @@ def request_approval(user, chat_id):
     pend[uid] = {"name": user.get("first_name",""), "username": user.get("username",""), "chat_id": chat_id}
     _save("pending.json", pend)
     key = user_license_key(uid)
+    keys = load_keys()
+    if key in keys:
+        keys[key].update({"name": user.get("first_name",""), "username": user.get("username","")})
+        _save("keys.json", keys)
     tg("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML",
                        "text": ("\u23f3 Waiting for owner approval\n"
                                 f"\U0001f511 Your license key: <code>{key}</code>\n"
@@ -300,8 +310,10 @@ def notify_owner(user):
     oc = owner_chat_id()
     if not oc: return
     uid = user.get("id"); un = user.get("username")
+    key = user_license_key(uid)
     txt = (f"\U0001f514 <b>New user</b>\n{user.get('first_name','')} "
-           f"{('@'+un) if un else ''}\nID: <code>{uid}</code>")
+           f"{('@'+un) if un else ''}\nID: <code>{uid}</code>\n"
+           f"\U0001f511 Key: <code>{key}</code>")
     kb = {"inline_keyboard": [[
         {"text": "\u2705 APPROVE", "callback_data": f"approve:{uid}", "style": "success"},
         {"text": "\u274c REJECT", "callback_data": f"reject:{uid}", "style": "danger"}]]}
@@ -325,7 +337,7 @@ def user_license_key(uid):
     """Existing unused key bound to uid, else create+store one. Same key resent."""
     keys = load_keys()
     for k, v in keys.items():
-        if str(v.get("uid") or "") == str(uid):
+        if str(v.get("uid") or "") == str(uid) and not v.get("used") and not v.get("rejected"):
             return k
     k = make_key()
     while k in keys:
@@ -339,13 +351,38 @@ def try_key(user, chat_id, text):
     keys = load_keys()
     entry = keys.get(key)
     bound = str(entry.get("uid") or "") if entry else ""
-    if entry is not None and (not bound or bound == str(user.get("id"))):
-        keys.pop(key); _save("keys.json", keys)
+    if entry is not None and not entry.get("used") and not entry.get("rejected") and (not bound or bound == str(user.get("id"))):
+        entry.update({"uid": str(user.get("id")), "used": True,
+                      "name": user.get("first_name",""), "username": user.get("username","")})
+        keys[key] = entry; _save("keys.json", keys)
         approve_user(user.get("id"), {"name": user.get("first_name",""), "username": user.get("username",""), "via": "key"})
         tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 Approved! /start", "reply_markup": menu_keyboard()})
     else:
         tg("sendMessage", {"chat_id": chat_id, "text": "\u274c Invalid key"})
     return True
+def search_key(chat_id, text):
+    key = text.strip().upper()
+    entry = load_keys().get(key)
+    if entry is None:
+        tg("sendMessage", {"chat_id": chat_id, "text": "\u274c Key not found"})
+        return
+    uid = str(entry.get("uid") or "")
+    pend = _load("pending.json", {}); appr = approved_users()
+    info = appr.get(uid) or pend.get(uid) or entry
+    name = info.get("name") or entry.get("name", "")
+    un = info.get("username") or entry.get("username", "")
+    if uid and uid in appr: status = "\u2705 Approved"
+    elif uid and uid in pend: status = "\u23f3 Pending"
+    elif entry.get("rejected"): status = "\u274c Rejected"
+    elif entry.get("used"): status = "\u2705 Approved (key used)"
+    elif uid: status = "\u23f3 Pending"
+    else: status = "\U0001f511 Unused (no user yet)"
+    txt = (f"\U0001f464 <b>{name or 'Unknown'}</b>\n"
+           f"{('@'+un) if un else 'No username'}\n"
+           f"ID: <code>{uid or '-'}</code>\n"
+           f"Status: {status}\n"
+           f"\U0001f511 Key: <code>{key}</code>")
+    tg("sendMessage", {"chat_id": chat_id, "text": txt, "parse_mode": "HTML"})
 
 WELCOME = "\U0001f4ca <b>VHABUK SIGNAL</b>\nTap an asset \U0001f447"
 
@@ -371,7 +408,11 @@ def handle_update(u):
                 except Exception: pass
             else:
                 keys = load_keys()
-                keys = {k: v for k, v in keys.items() if str(v.get("uid") or "") != str(uid)}
+                for v in keys.values():
+                    if str(v.get("uid") or "") == str(uid) and not v.get("used"):
+                        v["rejected"] = True
+                        if info.get("name"): v["name"] = info["name"]
+                        if info.get("username"): v["username"] = info["username"]
                 _save("keys.json", keys)
                 answer("Rejected \u274c")
                 try: tg("sendMessage", {"chat_id": int(uid), "text": "\u274c Rejected by owner"})
@@ -398,8 +439,16 @@ def handle_update(u):
             tg("sendMessage", {"chat_id": chat_id, "text": f"\U0001f511 <code>{k}</code>", "parse_mode": "HTML"})
             return
         if text.startswith("/keys"):
-            keys = load_keys()
-            tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f511 Unused keys: " + str(len(keys)) + ("\n" + "\n".join(keys) if keys else "")})
+            unused = [k for k, v in load_keys().items() if not v.get("used") and not v.get("rejected")]
+            tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f511 Unused keys: " + str(len(unused)) + ("\n" + "\n".join(unused) if unused else "")})
+            return
+        if text.startswith("/search"):
+            parts = text.split()
+            if len(parts) > 1: search_key(chat_id, parts[1])
+            else: tg("sendMessage", {"chat_id": chat_id, "text": "Usage: /search VHABUK-XXXX-XXXX"})
+            return
+        if text.strip().upper().startswith("VHABUK-"):
+            search_key(chat_id, text)
             return
         if text.startswith("/users"):
             a = approved_users()
@@ -414,7 +463,14 @@ def handle_update(u):
             return
         if text.startswith("/pending"):
             flush_pending()
-            tg("sendMessage", {"chat_id": chat_id, "text": "\u23f3 Pending: " + str(len(_load("pending.json", {})))})
+            pend = _load("pending.json", {})
+            lines = [f"\u23f3 Pending: {len(pend)}"]
+            for uid, info in pend.items():
+                un = info.get("username", "")
+                lines.append(f"{info.get('name','')} {('@'+un) if un else ''}\n"
+                             f"ID: <code>{uid}</code>\n"
+                             f"\U0001f511 Key: <code>{user_license_key(uid)}</code>")
+            tg("sendMessage", {"chat_id": chat_id, "text": "\n\n".join(lines), "parse_mode": "HTML"})
             return
     if try_key(user, chat_id, text):
         return
