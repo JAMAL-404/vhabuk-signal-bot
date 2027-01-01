@@ -23,11 +23,11 @@ ASSETS = {
 }
 ORDER = list(ASSETS.keys())
 BUTTON_LOOK = {
-    "EURUSD": ("\U0001f4b6", "primary"),
-    "GBPUSD": ("\U0001f4b7", "success"),
+    "EURUSD": ("\U0001f4b6", "success"),
+    "GBPUSD": ("\U0001f4b7", "primary"),
     "USDJPY": ("\U0001f4b4", "danger"),
-    "AUDUSD": ("\U0001f1e6\U0001f1fa", "success"),
-    "USDCAD": ("\U0001f1e8\U0001f1e6", "primary"),
+    "AUDUSD": ("\U0001f1e6\U0001f1fa", "primary"),
+    "USDCAD": ("\U0001f1e8\U0001f1e6", "danger"),
 }
 
 def http_json(url):
@@ -171,14 +171,13 @@ def tg(method, payload):
         return json.loads(r.read().decode())
 
 def menu_keyboard():
-    rows = []
-    for i in range(0, len(ORDER), 2):
-        row = []
-        for key in ORDER[i:i+2]:
-            emoji, style = BUTTON_LOOK[key]
-            row.append({"text": f"{emoji} {ASSETS[key][0]}", "callback_data": f"sig:{key}", "style": style})
-        rows.append(row)
-    return {"inline_keyboard": rows}
+    def btn(key):
+        emoji, style = BUTTON_LOOK[key]
+        return {"text": f"{emoji} {ASSETS[key][0]}", "style": style}
+    return {"keyboard": [[btn("EURUSD")],
+                         [btn("GBPUSD"), btn("USDJPY")],
+                         [btn("AUDUSD"), btn("USDCAD")]],
+            "resize_keyboard": True, "is_persistent": True}
 
 def record_user(user):
     try:
@@ -224,6 +223,17 @@ def handle_update(u):
         record_user(msg.get("from") or {})
         tg("sendMessage", {"chat_id": chat_id, "text": WELCOME, "parse_mode": "HTML",
                            "reply_markup": menu_keyboard()})
+        return
+    clean = "".join(ch for ch in text.upper() if ch.isalpha() or ch == "/")
+    for key in ORDER:
+        if clean == ASSETS[key][0]:
+            try:
+                reply = signal_message(key)
+            except Exception:
+                reply = "\u26a0\ufe0f Try again in a moment."
+            tg("sendMessage", {"chat_id": chat_id, "text": reply, "parse_mode": "HTML",
+                               "reply_markup": menu_keyboard()})
+            return
 
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
