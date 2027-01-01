@@ -11,7 +11,18 @@ TOKEN = os.environ.get("BOT_TOKEN", "")
 PORT = int(os.environ.get("PORT", "10000"))
 DHAKA = timezone(timedelta(hours=6))
 MIN_SCORE, MIN_DIFF = 3, 2
-STALE_SECONDS = 300  # last closed candle older than 5 min = market closed/stale
+STALE_SECONDS = 180  # last closed candle older than 3 min = market closed/stale
+
+def forex_closed(now_ts=None):
+    """Real forex closed Sat/Sun and Jan 1 / Dec 25 holidays (UTC).
+    Some feeds (e.g. Yahoo AUDUSD=X) keep ticking on holidays, so this
+    check runs before any signal is shown."""
+    dt = datetime.fromtimestamp(now_ts or time.time(), timezone.utc)
+    if dt.weekday() >= 5:  # Saturday, Sunday
+        return True
+    if (dt.month, dt.day) in ((1, 1), (12, 25)):
+        return True
+    return False
 
 # key -> (label, kind, symbol, source label)
 ASSETS = {
@@ -152,7 +163,7 @@ def signal_message(key):
     closed = [c for c in candles if c[0] + 60 <= now]
     last_closed_ts = closed[-1][0] if closed else candles[-1][0]
     last_time = datetime.fromtimestamp(last_closed_ts, DHAKA).strftime("%I:%M %p")
-    if now - (last_closed_ts + 60) > STALE_SECONDS:
+    if forex_closed(now) or now - (last_closed_ts + 60) > STALE_SECONDS:
         return (f"\U0001f512 <b>{label}</b>\n"
                 f"Market closed \u00b7 {fmt_price(key, candles[-1][4])} \u00b7 {last_time}")
     r = vhabuk(candles)
