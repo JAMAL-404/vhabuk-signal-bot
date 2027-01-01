@@ -214,12 +214,13 @@ def signal_message(key, candles=None):
             f"\U0001f4b5 Price: <b>{fmt_price(key, r['price'])}</b> \u00b7 \U0001f550 {candle_time}")
 
 def send_signal(chat_id, key, user=None):
-    try:
-        caption = signal_message(key)
-    except Exception:
-        caption = "\u26a0\ufe0f Try again in a moment."
-    tg("sendMessage", {"chat_id": chat_id, "text": caption, "parse_mode": "HTML",
-                       "reply_markup": menu_keyboard(user)})
+    def final():
+        try:
+            return signal_message(key)
+        except Exception:
+            return "\u26a0\ufe0f Try again in a moment."
+    animated_send(chat_id, final, reply_markup=menu_keyboard(user),
+                  mid="\U0001f4ca Analysing...")
 
 # ── Telegram ─────────────────────────────────────────────────────────────
 def tg(method, payload):
@@ -228,6 +229,52 @@ def tg(method, payload):
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=35) as r:
         return json.loads(r.read().decode())
+
+def _tg_safe(method, payload):
+    try:
+        return tg(method, payload)
+    except Exception as e:
+        print(method, "error:", e)
+        return None
+
+def animated_send(chat_id, final, reply_markup=None, mid="\U0001f4ca Analysing..."):
+    """Text animation: typing -> '⏳ Loading...' -> mid -> final text,
+    editing the same message. `final` may be a string or a callable
+    (computed while 'Analysing...' shows). Total added delay ~0.7s.
+    A reply keyboard rides on the Loading message (edits can't set one);
+    an inline keyboard is attached on the final edit. If editing fails,
+    the final text is sent as a new message."""
+    _tg_safe("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+    loading = {"chat_id": chat_id, "text": "\u23f3 Loading..."}
+    inline = None
+    if reply_markup:
+        if "inline_keyboard" in reply_markup:
+            inline = reply_markup
+        else:
+            loading["reply_markup"] = reply_markup
+    sent = _tg_safe("sendMessage", loading)
+    msg_id = ((sent or {}).get("result") or {}).get("message_id")
+    if not msg_id:
+        text = final() if callable(final) else final
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return _tg_safe("sendMessage", payload)
+    time.sleep(0.35)
+    _tg_safe("editMessageText", {"chat_id": chat_id, "message_id": msg_id,
+                                 "text": mid})
+    text = final() if callable(final) else final
+    time.sleep(0.35)
+    edit = {"chat_id": chat_id, "message_id": msg_id, "text": text,
+            "parse_mode": "HTML"}
+    if inline:
+        edit["reply_markup"] = inline
+    if _tg_safe("editMessageText", edit) is None:
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return _tg_safe("sendMessage", payload)
+    return sent
 
 def menu_keyboard(user=None):
     def btn(key):
@@ -435,10 +482,10 @@ def total_users_text():
 def send_pending_list(chat_id):
     pend = _load("pending.json", {})
     if not pend:
-        tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 No pending users",
-                           "reply_markup": admin_keyboard()}); return
-    tg("sendMessage", {"chat_id": chat_id, "text": f"\u23f3 Pending: {len(pend)}",
-                       "reply_markup": admin_keyboard()})
+        animated_send(chat_id, "\u2705 No pending users",
+                      reply_markup=admin_keyboard(), mid="\U0001f50d Checking..."); return
+    animated_send(chat_id, f"\u23f3 Pending: {len(pend)}",
+                  reply_markup=admin_keyboard(), mid="\U0001f50d Checking...")
     for uid, info in pend.items():
         un = info.get("username", "")
         txt = (f"\U0001f464 <b>{info.get('name','') or 'Unknown'}</b> {('@'+un) if un else ''}\n"
@@ -453,7 +500,7 @@ def send_license_keys(chat_id):
     if unused: txt += "\n" + "\n".join(f"<code>{k}</code>" for k in unused)
     txt += "\n\nTap below or send /key to generate a new key."
     kb = {"inline_keyboard": [[{"text": "\U0001f511 GENERATE NEW KEY", "callback_data": "genkey", "style": "success"}]]}
-    tg("sendMessage", {"chat_id": chat_id, "text": txt, "parse_mode": "HTML", "reply_markup": kb})
+    animated_send(chat_id, txt, reply_markup=kb, mid="\U0001f50d Checking...")
 
 def handle_update(u):
     if "callback_query" in u:
@@ -531,26 +578,26 @@ def handle_update(u):
         if text in panel:
             set_admin_state()
             if text == "\U0001f451 ADMIN PANEL":
-                tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f451 <b>ADMIN PANEL</b>",
-                                   "parse_mode": "HTML", "reply_markup": admin_keyboard()})
+                animated_send(chat_id, "\U0001f451 <b>ADMIN PANEL</b>",
+                              reply_markup=admin_keyboard(), mid="\U0001f50d Opening...")
             elif text == "\U0001f519 BACK":
-                tg("sendMessage", {"chat_id": chat_id, "text": get_text("welcome"),
-                                   "parse_mode": "HTML", "reply_markup": menu_keyboard(user)})
+                animated_send(chat_id, lambda: get_text("welcome"),
+                              reply_markup=menu_keyboard(user), mid="\U0001f50d Opening...")
             elif text == "\u2705 USER APPROVAL":
                 send_pending_list(chat_id)
             elif text == "\U0001f465 TOTAL USERS":
-                tg("sendMessage", {"chat_id": chat_id, "text": total_users_text(),
-                                   "parse_mode": "HTML", "reply_markup": admin_keyboard()})
+                animated_send(chat_id, total_users_text,
+                              reply_markup=admin_keyboard(), mid="\U0001f465 Counting...")
             elif text == "\u270f\ufe0f EDIT TEXT":
                 kb = {"inline_keyboard": [[
                     {"text": "\U0001f44b Welcome text", "callback_data": "edit:welcome", "style": "primary"},
                     {"text": "\u23f3 Waiting text", "callback_data": "edit:waiting", "style": "danger"}]]}
-                tg("sendMessage", {"chat_id": chat_id, "text": "\u270f\ufe0f Which text to edit?",
-                                   "reply_markup": kb})
+                animated_send(chat_id, "\u270f\ufe0f Which text to edit?",
+                              reply_markup=kb, mid="\U0001f50d Opening...")
             elif text == "\U0001f50d SEARCH KEY":
                 set_admin_state("search")
-                tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f50d Send the license key:",
-                                   "reply_markup": admin_keyboard()})
+                animated_send(chat_id, "\U0001f50d Send the license key:",
+                              reply_markup=admin_keyboard(), mid="\U0001f50d Opening...")
             elif text == "\U0001f511 LICENSE KEYS":
                 send_license_keys(chat_id)
             return
