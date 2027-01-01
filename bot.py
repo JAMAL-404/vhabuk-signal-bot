@@ -280,13 +280,20 @@ def is_approved(user):
 def approve_user(uid, info=None):
     a = approved_users(); a[str(uid)] = info or {}; _save("approved.json", a)
     pend = _load("pending.json", {}); pend.pop(str(uid), None); _save("pending.json", pend)
+    keys = load_keys()
+    keys = {k: v for k, v in keys.items() if str(v.get("uid") or "") != str(uid)}
+    _save("keys.json", keys)
 def request_approval(user, chat_id):
     uid = str(user.get("id"))
     pend = _load("pending.json", {})
     already = uid in pend
     pend[uid] = {"name": user.get("first_name",""), "username": user.get("username",""), "chat_id": chat_id}
     _save("pending.json", pend)
-    tg("sendMessage", {"chat_id": chat_id, "text": "\u23f3 Waiting for owner approval\nOr send your license key."})
+    key = user_license_key(uid)
+    tg("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML",
+                       "text": ("\u23f3 Waiting for owner approval\n"
+                                f"\U0001f511 Your license key: <code>{key}</code>\n"
+                                "Send this key to activate.")})
     if not already:
         notify_owner(user)
 def notify_owner(user):
@@ -306,12 +313,34 @@ def flush_pending():
 def make_key():
     part = lambda: "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(4))
     return f"VHABUK-{part()}-{part()}"
+def load_keys():
+    """keys.json: {key: {"uid": str|None}}. Legacy list = unbound keys."""
+    raw = _load("keys.json", {})
+    if isinstance(raw, list):
+        return {k: {"uid": None} for k in raw}
+    if isinstance(raw, dict):
+        return {k: (v if isinstance(v, dict) else {"uid": v}) for k, v in raw.items()}
+    return {}
+def user_license_key(uid):
+    """Existing unused key bound to uid, else create+store one. Same key resent."""
+    keys = load_keys()
+    for k, v in keys.items():
+        if str(v.get("uid") or "") == str(uid):
+            return k
+    k = make_key()
+    while k in keys:
+        k = make_key()
+    keys[k] = {"uid": str(uid)}
+    _save("keys.json", keys)
+    return k
 def try_key(user, chat_id, text):
     key = text.strip().upper()
     if not key.startswith("VHABUK-"): return False
-    keys = _load("keys.json", [])
-    if key in keys:
-        keys.remove(key); _save("keys.json", keys)
+    keys = load_keys()
+    entry = keys.get(key)
+    bound = str(entry.get("uid") or "") if entry else ""
+    if entry is not None and (not bound or bound == str(user.get("id"))):
+        keys.pop(key); _save("keys.json", keys)
         approve_user(user.get("id"), {"name": user.get("first_name",""), "username": user.get("username",""), "via": "key"})
         tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 Approved! /start", "reply_markup": menu_keyboard()})
     else:
@@ -341,6 +370,9 @@ def handle_update(u):
                 try: tg("sendMessage", {"chat_id": int(uid), "text": "\u2705 Approved! /start", "reply_markup": menu_keyboard()})
                 except Exception: pass
             else:
+                keys = load_keys()
+                keys = {k: v for k, v in keys.items() if str(v.get("uid") or "") != str(uid)}
+                _save("keys.json", keys)
                 answer("Rejected \u274c")
                 try: tg("sendMessage", {"chat_id": int(uid), "text": "\u274c Rejected by owner"})
                 except Exception: pass
@@ -360,11 +392,13 @@ def handle_update(u):
     # owner commands
     if is_owner(user):
         if text.startswith("/key") and not text.startswith("/keys"):
-            keys = _load("keys.json", []); k = make_key(); keys.append(k); _save("keys.json", keys)
+            keys = load_keys(); k = make_key()
+            while k in keys: k = make_key()
+            keys[k] = {"uid": None}; _save("keys.json", keys)
             tg("sendMessage", {"chat_id": chat_id, "text": f"\U0001f511 <code>{k}</code>", "parse_mode": "HTML"})
             return
         if text.startswith("/keys"):
-            keys = _load("keys.json", [])
+            keys = load_keys()
             tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f511 Unused keys: " + str(len(keys)) + ("\n" + "\n".join(keys) if keys else "")})
             return
         if text.startswith("/users"):
