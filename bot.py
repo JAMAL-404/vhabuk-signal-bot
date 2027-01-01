@@ -24,6 +24,43 @@ def forex_closed(now_ts=None):
         return True
     return False
 
+def _forex_open_at(dt):
+    """Forex week: opens Sunday 22:00 UTC, closes Friday 22:00 UTC.
+    Jan 1 / Dec 25 (UTC) are holidays."""
+    if (dt.month, dt.day) in ((1, 1), (12, 25)):
+        return False
+    wd = dt.weekday()  # Mon=0 .. Sun=6
+    if wd == 5:  # Saturday
+        return False
+    if wd == 6 and dt.hour < 22:  # Sunday before open
+        return False
+    if wd == 4 and dt.hour >= 22:  # Friday after close
+        return False
+    return True
+
+def next_forex_open(now_ts=None, stale_only=False):
+    """Next market-open time (UTC datetime).
+    Closed (weekend/holiday): first closed->open transition ahead.
+    Stale-only on a weekday: next 22:00 UTC (4:00 AM Dhaka)."""
+    now = datetime.fromtimestamp(now_ts or time.time(), timezone.utc)
+    if stale_only:
+        cand = now.replace(hour=22, minute=0, second=0, microsecond=0)
+        if cand <= now:
+            cand += timedelta(days=1)
+        while not _forex_open_at(cand + timedelta(minutes=1)):
+            cand += timedelta(days=1)
+        return cand
+    t = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    for _ in range(60 * 24 * 10):
+        if _forex_open_at(t) and not _forex_open_at(t - timedelta(minutes=1)):
+            return t
+        t += timedelta(minutes=1)
+    return t
+
+def opens_line(now_ts=None, stale_only=False):
+    dt = next_forex_open(now_ts, stale_only).astimezone(DHAKA)
+    return "Opens: " + dt.strftime("%a %d %b") + " \u00b7 " + dt.strftime("%I:%M %p").lstrip("0")
+
 # key -> (label, kind, symbol, source label)
 ASSETS = {
     "EURUSD": ("EUR/USD", "yahoo", "EURUSD=X", "Yahoo Finance (real forex)"),
@@ -163,9 +200,11 @@ def signal_message(key):
     closed = [c for c in candles if c[0] + 60 <= now]
     last_closed_ts = closed[-1][0] if closed else candles[-1][0]
     last_time = datetime.fromtimestamp(last_closed_ts, DHAKA).strftime("%I:%M %p")
-    if forex_closed(now) or now - (last_closed_ts + 60) > STALE_SECONDS:
+    closed_now = forex_closed(now)
+    if closed_now or now - (last_closed_ts + 60) > STALE_SECONDS:
         return (f"\U0001f512 <b>{label}</b>\n"
-                f"Market closed \u00b7 {fmt_price(key, candles[-1][4])} \u00b7 {last_time}")
+                f"Market closed \u00b7 {fmt_price(key, candles[-1][4])} \u00b7 {last_time}\n"
+                f"\U0001f513 {opens_line(now, stale_only=not closed_now)}")
     r = vhabuk(candles)
     candle_time = datetime.fromtimestamp(r["candle_ts"], DHAKA).strftime("%I:%M %p")
     emoji = "\U0001f7e2" if r["signal"].startswith("UP") else "\U0001f534" if r["signal"].startswith("DOWN") else "\u23f3"
