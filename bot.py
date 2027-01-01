@@ -268,62 +268,132 @@ def _png(w, h, px):
             + chunk(b"IEND", b""))
 
 def chart_png(key, candles):
-    """Candlestick PNG from real fetched 1m candles (last ~40)."""
-    # Trim flat filler candles feeds repeat after market close (keep 1).
-    trimmed = list(candles)
-    while len(trimmed) > 41 and trimmed[-2][2] == trimmed[-2][3] == trimmed[-1][4]:
-        trimmed.pop()
-    data = trimmed[-40:]
-    W, H = 960, 540
+    """Quotex-style candlestick PNG from real fetched 1m candles (last ~35)."""
+    # Drop flat filler candles feeds repeat after market close, so the
+    # chart shows the last real movement instead of a flat line / jump.
+    real = [c for c in candles if not (c[1] == c[2] == c[3] == c[4])]
+    if len(real) >= 35:
+        trimmed = real
+    else:
+        # Some Yahoo pairs give only a close line (o=h=l=c). Build candles
+        # from consecutive distinct closes: open = previous close.
+        trimmed, prev_c = [], None
+        for c in candles:
+            if prev_c is not None and c[4] == prev_c:
+                continue
+            o = prev_c if prev_c is not None else c[4]
+            trimmed.append([c[0], o, max(o, c[4]), min(o, c[4]), c[4]])
+            prev_c = c[4]
+        trimmed = trimmed or list(candles)
+    data = trimmed[-35:]
+    # EMA9 / EMA21 series aligned to data (computed over full history)
+    def ema_series(length):
+        k = 2 / (length + 1)
+        e = trimmed[0][4]
+        out = [e]
+        for c in trimmed[1:]:
+            e = c[4] * k + e * (1 - k)
+            out.append(e)
+        return out[-len(data):]
+    ema9, ema21 = ema_series(9), ema_series(21)
+    W, H = 1280, 720
     px = bytearray(W*H*3)
     def rect(x0, y0, x1, y1, col):
-        x0, x1 = max(0, x0), min(W-1, x1)
-        y0, y1 = max(0, y0), min(H-1, y1)
+        x0, x1 = max(0, int(x0)), min(W-1, int(x1))
+        y0, y1 = max(0, int(y0)), min(H-1, int(y1))
+        if x1 < x0 or y1 < y0:
+            return
         row = bytes(col) * (x1-x0+1)
         for y in range(y0, y1+1):
             i = (y*W+x0)*3
             px[i:i+len(row)] = row
-    # dark premium gradient background
+    def line(xa, ya, xb, yb, col, thick=3):
+        steps = max(abs(xb-xa), abs(yb-ya), 1)
+        for s in range(steps+1):
+            x = xa + (xb-xa)*s/steps
+            y = ya + (yb-ya)*s/steps
+            rect(x-thick//2, y-thick//2, x-thick//2+thick-1, y-thick//2+thick-1, col)
+    # Quotex dark navy background
     for y in range(H):
         t = y/H
-        rect(0, y, W-1, y, (int(8+10*t), int(14+12*t), int(28+22*t)))
+        rect(0, y, W-1, y, (11, int(21+6*t), int(38+10*t)))
     def text(x, y, s, scale, col):
         for ch in s.upper():
             g = _FONT.get(ch, _FONT[" "])
-            for ry, line in enumerate(g):
-                for rx, bit in enumerate(line):
+            for ry, ln in enumerate(g):
+                for rx, bit in enumerate(ln):
                     if bit == "1":
                         rect(x+rx*scale, y+ry*scale, x+rx*scale+scale-1, y+ry*scale+scale-1, col)
             x += 6*scale
         return x
+    def tw(s, scale):
+        return len(s)*6*scale
     label = ASSETS[key][0]
     price = data[-1][4]
+    up_last = data[-1][4] >= data[-1][1]
     tstr = datetime.fromtimestamp(data[-1][0], DHAKA).strftime("%I:%M %p").lstrip("0")
-    text(36, 28, label, 5, (255, 255, 255))
-    text(36, 78, fmt_price(key, price) + "   " + tstr, 3, (125, 211, 252))
-    # plot area
-    x0, x1, y0, y1 = 36, W-36, 130, H-36
-    hi = max(c[2] for c in data); lo = min(c[3] for c in data)
-    pad = (hi-lo)*0.08 or hi*0.001 or 1e-6
+    # header: asset big, price, time, EMA legend
+    text(28, 24, label, 7, (255, 255, 255))
+    hx = 28 + tw(label, 7) + 24
+    text(hx, 34, fmt_price(key, price), 5, (34, 197, 94) if up_last else (239, 68, 68))
+    text(28, 82, "1M  " + tstr, 3, (148, 163, 184))
+    lx = W - 430
+    rect(lx, 40, lx+34, 44, (249, 115, 22)); text(lx+44, 30, "EMA9", 3, (249, 115, 22))
+    rect(lx+180, 40, lx+214, 44, (56, 189, 248)); text(lx+224, 30, "EMA21", 3, (56, 189, 248))
+    rect(0, 116, W-1, 117, (30, 45, 75))
+    # plot area + right price scale
+    x0, x1, y0, y1 = 20, W-152, 132, H-58
+    hi = max(max(c[2] for c in data), max(ema9), max(ema21))
+    lo = min(min(c[3] for c in data), min(ema9), min(ema21))
+    pad = (hi-lo)*0.10 or hi*0.001 or 1e-6
     hi += pad; lo -= pad
-    for i in range(6):
-        gy = y0 + (y1-y0)*i//5
-        rect(x0, gy, x1, gy, (30, 45, 75))
     def Y(p):
         return int(y0 + (hi-p)/(hi-lo)*(y1-y0))
     slot = (x1-x0)/len(data)
-    bw = max(4, int(slot*0.62))
+    # grid + price labels
+    for i in range(7):
+        p = lo + (hi-lo)*i/6
+        gy = Y(p)
+        rect(x0, gy, x1, gy, (24, 38, 64))
+        text(x1+14, gy-10, fmt_price(key, p), 2, (148, 163, 184))
+    for i in range(0, len(data), 5):
+        gx = int(x0 + slot*i + slot/2)
+        rect(gx, y0, gx, y1, (20, 32, 56))
+    rect(x1+6, y0, x1+7, y1, (30, 45, 75))
+    # current candle highlight column
+    cx_last = int(x0 + slot*(len(data)-1) + slot/2)
+    rect(cx_last-slot/2+2, y0, cx_last+slot/2-2, y1, (18, 34, 62))
+    # candles
+    bw = max(10, int(slot*0.66))
+    centers = []
     for i, c in enumerate(data):
         cx = int(x0 + slot*i + slot/2)
+        centers.append(cx)
         green = c[4] >= c[1]
         col = (34, 197, 94) if green else (239, 68, 68)
-        rect(cx, Y(c[2]), cx+1, Y(c[3]), col)  # wick
+        rect(cx-1, Y(c[2]), cx+1, Y(c[3]), col)  # wick
         top, bot = Y(max(c[1], c[4])), Y(min(c[1], c[4]))
-        rect(cx-bw//2, top, cx-bw//2+bw-1, max(bot, top+5), col)  # body
-    # last-price line
+        rect(cx-bw//2, top, cx-bw//2+bw-1, max(bot, top+6), col)  # body
+        if i == len(data)-1:  # outline current candle
+            rect(cx-bw//2-3, top-3, cx+bw//2+2, top-2, (250, 204, 21))
+            rect(cx-bw//2-3, max(bot, top+6)+2, cx+bw//2+2, max(bot, top+6)+3, (250, 204, 21))
+    # EMA lines
+    for series, col in ((ema21, (56, 189, 248)), (ema9, (249, 115, 22))):
+        for i in range(1, len(data)):
+            line(centers[i-1], Y(series[i-1]), centers[i], Y(series[i]), col, 3)
+    # last-price dashed line + tag
     ly = Y(price)
-    for x in range(x0, x1, 14):
-        rect(x, ly, min(x+7, x1), ly, (250, 204, 21))
+    for x in range(x0, x1, 16):
+        rect(x, ly, min(x+9, x1), ly+1, (250, 204, 21))
+    tag_col = (34, 197, 94) if up_last else (239, 68, 68)
+    rect(x1+8, ly-17, W-8, ly+17, tag_col)
+    ps = fmt_price(key, price)
+    text(x1+8 + (W-16-(x1+8)-tw(ps, 2))//2, ly-7, ps, 2, (255, 255, 255))
+    # bottom time labels
+    rect(x0, y1+8, x1, y1+9, (30, 45, 75))
+    for i in range(0, len(data), 6):
+        ts = datetime.fromtimestamp(data[i][0], DHAKA).strftime("%H:%M")
+        text(centers[i]-tw(ts, 2)//2, y1+20, ts, 2, (148, 163, 184))
     return _png(W, H, px)
 
 def tg_photo(chat_id, png, caption):
