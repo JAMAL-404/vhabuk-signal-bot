@@ -71,11 +71,11 @@ ASSETS = {
 }
 ORDER = list(ASSETS.keys())
 BUTTON_LOOK = {
-    "EURUSD": ("\U0001f4b6", "success"),
-    "GBPUSD": ("\U0001f4b7", "primary"),
-    "USDJPY": ("\U0001f4b4", "danger"),
-    "AUDUSD": ("\U0001f1e6\U0001f1fa", "primary"),
-    "USDCAD": ("\U0001f1e8\U0001f1e6", "danger"),
+    "EURUSD": ("\U0001f1ea\U0001f1fa\U0001f1fa\U0001f1f8", "success"),   # EU US
+    "GBPUSD": ("\U0001f1ec\U0001f1e7\U0001f1fa\U0001f1f8", "primary"),   # GB US
+    "USDJPY": ("\U0001f1fa\U0001f1f8\U0001f1ef\U0001f1f5", "danger"),    # US JP
+    "AUDUSD": ("\U0001f1e6\U0001f1fa\U0001f1fa\U0001f1f8", "primary"),   # AU US
+    "USDCAD": ("\U0001f1fa\U0001f1f8\U0001f1e8\U0001f1e6", "danger"),    # US CA
 }
 
 def http_json(url):
@@ -204,14 +204,14 @@ def signal_message(key, candles=None):
     closed_now = forex_closed(now)
     if closed_now or now - (last_closed_ts + 60) > STALE_SECONDS:
         return (f"\U0001f512 <b>{label}</b>\n"
-                f"Market closed \u00b7 {fmt_price(key, candles[-1][4])} \u00b7 {last_time}\n"
+                f"Market closed \u00b7 \U0001f4b5 {fmt_price(key, candles[-1][4])} \u00b7 \U0001f550 {last_time}\n"
                 f"\U0001f513 {opens_line(now, stale_only=not closed_now)}")
     r = vhabuk(candles)
     candle_time = datetime.fromtimestamp(r["candle_ts"], DHAKA).strftime("%I:%M %p")
-    emoji = "\U0001f7e2" if r["signal"].startswith("UP") else "\U0001f534" if r["signal"].startswith("DOWN") else "\u23f3"
+    emoji = "\U0001f7e2" if r["signal"].startswith("UP") else "\U0001f534" if r["signal"].startswith("DOWN") else "\U0001f7e1"
     return (f"\U0001f4ca <b>{label}</b>\n"
             f"{emoji} Next candle: <b>{r['signal']}</b>\n"
-            f"Price: <b>{fmt_price(key, r['price'])}</b> \u00b7 \U0001f550 {candle_time}")
+            f"\U0001f4b5 Price: <b>{fmt_price(key, r['price'])}</b> \u00b7 \U0001f550 {candle_time}")
 
 def send_signal(chat_id, key):
     try:
