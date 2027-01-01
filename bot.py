@@ -20,10 +20,7 @@ ASSETS = {
     "USDJPY": ("USD/JPY", "yahoo", "USDJPY=X", "Yahoo Finance (real forex)"),
     "AUDUSD": ("AUD/USD", "yahoo", "AUDUSD=X", "Yahoo Finance (real forex)"),
     "USDCAD": ("USD/CAD", "yahoo", "USDCAD=X", "Yahoo Finance (real forex)"),
-    "XAUUSD": ("XAU/USD (Gold)", "kraken", "PAXGUSD", "Kraken PAXG (gold-backed, tracks XAU/USD)"),
-    "BTCUSD": ("BTC/USD", "kraken", "XBTUSD", "Kraken (real crypto)"),
     "ETHUSD": ("ETH/USD", "kraken", "ETHUSD", "Kraken (real crypto)"),
-    "BNBUSD": ("BNB/USD", "kraken", "BNBUSD", "Kraken (real crypto)"),
     "SOLUSD": ("SOL/USD", "kraken", "SOLUSD", "Kraken (real crypto)"),
 }
 ORDER = list(ASSETS.keys())
@@ -137,7 +134,7 @@ def vhabuk(candles):
             "signal": signal, "candle_ts": prev[0], "doji": is_doji}
 
 def fmt_price(key, p):
-    if key in ("BTCUSD", "ETHUSD", "BNBUSD", "XAUUSD"):
+    if key in ("ETHUSD",):
         return f"{p:,.2f}"
     if key == "USDJPY":
         return f"{p:.3f}"
