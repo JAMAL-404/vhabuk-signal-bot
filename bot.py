@@ -213,13 +213,13 @@ def signal_message(key, candles=None):
             f"{emoji} Next candle: <b>{r['signal']}</b>\n"
             f"\U0001f4b5 Price: <b>{fmt_price(key, r['price'])}</b> \u00b7 \U0001f550 {candle_time}")
 
-def send_signal(chat_id, key):
+def send_signal(chat_id, key, user=None):
     try:
         caption = signal_message(key)
     except Exception:
         caption = "\u26a0\ufe0f Try again in a moment."
     tg("sendMessage", {"chat_id": chat_id, "text": caption, "parse_mode": "HTML",
-                       "reply_markup": menu_keyboard()})
+                       "reply_markup": menu_keyboard(user)})
 
 # ── Telegram ─────────────────────────────────────────────────────────────
 def tg(method, payload):
@@ -229,14 +229,26 @@ def tg(method, payload):
     with urllib.request.urlopen(req, timeout=35) as r:
         return json.loads(r.read().decode())
 
-def menu_keyboard():
+def menu_keyboard(user=None):
     def btn(key):
         emoji, style = BUTTON_LOOK[key]
         return {"text": f"{emoji} {ASSETS[key][0]}", "style": style}
-    return {"keyboard": [[btn("EURUSD")],
-                         [btn("GBPUSD"), btn("USDJPY")],
-                         [btn("AUDUSD"), btn("USDCAD")]],
-            "resize_keyboard": True, "is_persistent": True}
+    rows = [[btn("EURUSD")],
+            [btn("GBPUSD"), btn("USDJPY")],
+            [btn("AUDUSD"), btn("USDCAD")]]
+    if user and is_owner(user):
+        rows.append([{"text": "\U0001f451 ADMIN PANEL", "style": "primary"}])
+    return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True}
+
+def admin_keyboard():
+    return {"keyboard": [
+        [{"text": "\u2705 USER APPROVAL", "style": "success"}],
+        [{"text": "\U0001f465 TOTAL USERS", "style": "primary"},
+         {"text": "\u270f\ufe0f EDIT TEXT", "style": "danger"}],
+        [{"text": "\U0001f50d SEARCH KEY", "style": "primary"},
+         {"text": "\U0001f511 LICENSE KEYS", "style": "danger"}],
+        [{"text": "\U0001f519 BACK", "style": "success"}]],
+        "resize_keyboard": True, "is_persistent": True}
 
 def record_user(user):
     try:
@@ -245,11 +257,11 @@ def record_user(user):
         except Exception:
             users = {}
         uid = str(user.get("id"))
-        if uid not in users:
-            users[uid] = {"name": user.get("first_name", ""),
-                          "username": user.get("username", ""),
-                          "first_seen": datetime.now(DHAKA).isoformat()}
-            json.dump(users, open("users.json", "w"), indent=1)
+        old = users.get(uid) or {}
+        users[uid] = {"name": user.get("first_name", "") or old.get("name", ""),
+                      "username": user.get("username", "") or old.get("username", ""),
+                      "first_seen": old.get("first_seen") or datetime.now(DHAKA).isoformat()}
+        json.dump(users, open("users.json", "w"), indent=1)
     except Exception as e:
         print("users.json error:", e)
 
@@ -301,9 +313,7 @@ def request_approval(user, chat_id):
         keys[key].update({"name": user.get("first_name",""), "username": user.get("username","")})
         _save("keys.json", keys)
     tg("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML",
-                       "text": ("\u23f3 Waiting for owner approval\n"
-                                f"\U0001f511 Your license key: <code>{key}</code>\n"
-                                "Send this key to activate.")})
+                       "text": waiting_text(key)})
     if not already:
         notify_owner(user)
 def notify_owner(user):
@@ -385,6 +395,65 @@ def search_key(chat_id, text):
     tg("sendMessage", {"chat_id": chat_id, "text": txt, "parse_mode": "HTML"})
 
 WELCOME = "\U0001f4ca <b>VHABUK SIGNAL</b>\nTap an asset \U0001f447"
+DEFAULT_TEXTS = {"welcome": WELCOME,
+                 "waiting": "\u23f3 Waiting for owner approval\n\U0001f511 Your license key: <code>{key}</code>\nSend this key to activate."}
+def get_text(name):
+    t = _load("texts.json", {})
+    return (t.get(name) if isinstance(t, dict) else None) or DEFAULT_TEXTS[name]
+def set_text(name, value):
+    t = _load("texts.json", {})
+    if not isinstance(t, dict): t = {}
+    t[name] = value; _save("texts.json", t)
+def waiting_text(key):
+    t = get_text("waiting")
+    if "{key}" in t: return t.replace("{key}", key)
+    return t + f"\n\U0001f511 Your license key: <code>{key}</code>"
+def admin_state():
+    d = _load("admin_state.json", {})
+    return d if isinstance(d, dict) else {}
+def set_admin_state(action=None):
+    _save("admin_state.json", {"action": action} if action else {})
+def all_users():
+    users = {}
+    for src in (_load("users.json", {}), _load("pending.json", {}), approved_users()):
+        if isinstance(src, dict):
+            for uid, info in src.items():
+                if isinstance(info, dict):
+                    cur = users.setdefault(str(uid), {})
+                    for k in ("name", "username"):
+                        if info.get(k): cur[k] = info[k]
+    return users
+def total_users_text():
+    users = all_users(); appr = approved_users(); pend = _load("pending.json", {})
+    lines = [f"\U0001f465 <b>Total users: {len(users)}</b>",
+             f"\u2705 Approved: {len(appr)} \u00b7 \u23f3 Pending: {len(pend)}", ""]
+    for uid, info in users.items():
+        status = "\u2705 Approved" if uid in appr else "\u23f3 Pending" if uid in pend else "\U0001f441 Seen"
+        un = info.get("username", "")
+        lines.append(f"{info.get('name','') or 'Unknown'} {('@'+un) if un else ''}\nUID: <code>{uid}</code> \u00b7 {status}")
+    return "\n\n".join(lines)
+def send_pending_list(chat_id):
+    pend = _load("pending.json", {})
+    if not pend:
+        tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 No pending users",
+                           "reply_markup": admin_keyboard()}); return
+    tg("sendMessage", {"chat_id": chat_id, "text": f"\u23f3 Pending: {len(pend)}",
+                       "reply_markup": admin_keyboard()})
+    for uid, info in pend.items():
+        un = info.get("username", "")
+        txt = (f"\U0001f464 <b>{info.get('name','') or 'Unknown'}</b> {('@'+un) if un else ''}\n"
+               f"UID: <code>{uid}</code>\n\U0001f511 Key: <code>{user_license_key(uid)}</code>")
+        kb = {"inline_keyboard": [[
+            {"text": "\u2705 APPROVE", "callback_data": f"approve:{uid}", "style": "success"},
+            {"text": "\u274c REJECT", "callback_data": f"reject:{uid}", "style": "danger"}]]}
+        tg("sendMessage", {"chat_id": chat_id, "text": txt, "parse_mode": "HTML", "reply_markup": kb})
+def send_license_keys(chat_id):
+    unused = [k for k, v in load_keys().items() if not v.get("used") and not v.get("rejected")]
+    txt = f"\U0001f511 Unused keys: {len(unused)}"
+    if unused: txt += "\n" + "\n".join(f"<code>{k}</code>" for k in unused)
+    txt += "\n\nTap below or send /key to generate a new key."
+    kb = {"inline_keyboard": [[{"text": "\U0001f511 GENERATE NEW KEY", "callback_data": "genkey", "style": "success"}]]}
+    tg("sendMessage", {"chat_id": chat_id, "text": txt, "parse_mode": "HTML", "reply_markup": kb})
 
 def handle_update(u):
     if "callback_query" in u:
@@ -396,6 +465,29 @@ def handle_update(u):
         def answer(t):
             try: tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": t})
             except Exception: pass
+        if data == "genkey" or data.startswith("edit:"):
+            if not is_owner(user):
+                answer("Owner only"); return
+            if data == "genkey":
+                keys = load_keys(); k = make_key()
+                while k in keys: k = make_key()
+                keys[k] = {"uid": None}; _save("keys.json", keys)
+                answer("Key created")
+                tg("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML",
+                                   "text": f"\U0001f511 <code>{k}</code>",
+                                   "reply_markup": admin_keyboard()})
+            else:
+                which = data.split(":", 1)[1]
+                if which not in ("welcome", "waiting"):
+                    answer("Unknown"); return
+                set_admin_state("edit_" + which)
+                answer("Send new text")
+                tg("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML",
+                                   "text": ("Current text:\n" + get_text(which) +
+                                            "\n\n\u270f\ufe0f Now send the new text. /cancel to stop." +
+                                            ("\nUse {key} where the license key should show." if which == "waiting" else "")),
+                                   "reply_markup": admin_keyboard()})
+            return
         if data.startswith(("approve:", "reject:")):
             if not is_owner(user):
                 answer("Owner only"); return
@@ -420,7 +512,7 @@ def handle_update(u):
             return
         answer("Checking...")
         if data.startswith("sig:"):
-            if is_approved(user): send_signal(chat_id, data[4:])
+            if is_approved(user): send_signal(chat_id, data[4:], user)
             else: request_approval(user, chat_id)
         return
     msg = u.get("message") or {}
@@ -430,8 +522,53 @@ def handle_update(u):
     if not chat_id:
         return
     remember_owner(user, chat_id)
-    # owner commands
+    # owner commands / admin panel
     if is_owner(user):
+        record_user(user)
+        panel = {"\U0001f451 ADMIN PANEL", "\u2705 USER APPROVAL", "\U0001f465 TOTAL USERS",
+                 "\u270f\ufe0f EDIT TEXT", "\U0001f50d SEARCH KEY", "\U0001f511 LICENSE KEYS",
+                 "\U0001f519 BACK"}
+        if text in panel:
+            set_admin_state()
+            if text == "\U0001f451 ADMIN PANEL":
+                tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f451 <b>ADMIN PANEL</b>",
+                                   "parse_mode": "HTML", "reply_markup": admin_keyboard()})
+            elif text == "\U0001f519 BACK":
+                tg("sendMessage", {"chat_id": chat_id, "text": get_text("welcome"),
+                                   "parse_mode": "HTML", "reply_markup": menu_keyboard(user)})
+            elif text == "\u2705 USER APPROVAL":
+                send_pending_list(chat_id)
+            elif text == "\U0001f465 TOTAL USERS":
+                tg("sendMessage", {"chat_id": chat_id, "text": total_users_text(),
+                                   "parse_mode": "HTML", "reply_markup": admin_keyboard()})
+            elif text == "\u270f\ufe0f EDIT TEXT":
+                kb = {"inline_keyboard": [[
+                    {"text": "\U0001f44b Welcome text", "callback_data": "edit:welcome", "style": "primary"},
+                    {"text": "\u23f3 Waiting text", "callback_data": "edit:waiting", "style": "danger"}]]}
+                tg("sendMessage", {"chat_id": chat_id, "text": "\u270f\ufe0f Which text to edit?",
+                                   "reply_markup": kb})
+            elif text == "\U0001f50d SEARCH KEY":
+                set_admin_state("search")
+                tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f50d Send the license key:",
+                                   "reply_markup": admin_keyboard()})
+            elif text == "\U0001f511 LICENSE KEYS":
+                send_license_keys(chat_id)
+            return
+        action = admin_state().get("action")
+        if action:
+            if text == "/cancel":
+                set_admin_state()
+                tg("sendMessage", {"chat_id": chat_id, "text": "Cancelled",
+                                   "reply_markup": admin_keyboard()})
+                return
+            if action == "search":
+                set_admin_state(); search_key(chat_id, text); return
+            if action in ("edit_welcome", "edit_waiting") and text and not text.startswith("/"):
+                which = action[5:]; set_text(which, text); set_admin_state()
+                tg("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML",
+                                   "text": "\u2705 Saved:\n" + get_text(which),
+                                   "reply_markup": admin_keyboard()})
+                return
         if text.startswith("/key") and not text.startswith("/keys"):
             keys = load_keys(); k = make_key()
             while k in keys: k = make_key()
@@ -439,9 +576,7 @@ def handle_update(u):
             tg("sendMessage", {"chat_id": chat_id, "text": f"\U0001f511 <code>{k}</code>", "parse_mode": "HTML"})
             return
         if text.startswith("/keys"):
-            unused = [k for k, v in load_keys().items() if not v.get("used") and not v.get("rejected")]
-            tg("sendMessage", {"chat_id": chat_id, "text": "\U0001f511 Unused keys: " + str(len(unused)) + ("\n" + "\n".join(unused) if unused else "")})
-            return
+            send_license_keys(chat_id); return
         if text.startswith("/search"):
             parts = text.split()
             if len(parts) > 1: search_key(chat_id, parts[1])
@@ -451,9 +586,7 @@ def handle_update(u):
             search_key(chat_id, text)
             return
         if text.startswith("/users"):
-            a = approved_users()
-            lines = [f"\U0001f465 Approved: {len(a)}"] + [f"{v.get('name','')} @{v.get('username','')} · {k}" for k, v in a.items()]
-            tg("sendMessage", {"chat_id": chat_id, "text": "\n".join(lines)})
+            tg("sendMessage", {"chat_id": chat_id, "text": total_users_text(), "parse_mode": "HTML"})
             return
         if text.startswith("/remove"):
             parts = text.split()
@@ -462,30 +595,21 @@ def handle_update(u):
                 tg("sendMessage", {"chat_id": chat_id, "text": "\u2705 Removed " + parts[1]})
             return
         if text.startswith("/pending"):
-            flush_pending()
-            pend = _load("pending.json", {})
-            lines = [f"\u23f3 Pending: {len(pend)}"]
-            for uid, info in pend.items():
-                un = info.get("username", "")
-                lines.append(f"{info.get('name','')} {('@'+un) if un else ''}\n"
-                             f"ID: <code>{uid}</code>\n"
-                             f"\U0001f511 Key: <code>{user_license_key(uid)}</code>")
-            tg("sendMessage", {"chat_id": chat_id, "text": "\n\n".join(lines), "parse_mode": "HTML"})
-            return
+            send_pending_list(chat_id); return
     if try_key(user, chat_id, text):
         return
     if text.startswith("/start") or text.startswith("/signal"):
         record_user(user)
         if is_approved(user):
-            tg("sendMessage", {"chat_id": chat_id, "text": WELCOME, "parse_mode": "HTML",
-                               "reply_markup": menu_keyboard()})
+            tg("sendMessage", {"chat_id": chat_id, "text": get_text("welcome"), "parse_mode": "HTML",
+                               "reply_markup": menu_keyboard(user)})
         else:
             request_approval(user, chat_id)
         return
     clean = "".join(ch for ch in text.upper() if ch.isalpha() or ch == "/")
     for key in ORDER:
         if clean == ASSETS[key][0]:
-            if is_approved(user): send_signal(chat_id, key)
+            if is_approved(user): send_signal(chat_id, key, user)
             else: request_approval(user, chat_id)
             return
 
