@@ -20,10 +20,15 @@ ASSETS = {
     "USDJPY": ("USD/JPY", "yahoo", "USDJPY=X", "Yahoo Finance (real forex)"),
     "AUDUSD": ("AUD/USD", "yahoo", "AUDUSD=X", "Yahoo Finance (real forex)"),
     "USDCAD": ("USD/CAD", "yahoo", "USDCAD=X", "Yahoo Finance (real forex)"),
-    "ETHUSD": ("ETH/USD", "kraken", "ETHUSD", "Kraken (real crypto)"),
-    "SOLUSD": ("SOL/USD", "kraken", "SOLUSD", "Kraken (real crypto)"),
 }
 ORDER = list(ASSETS.keys())
+BUTTON_LOOK = {
+    "EURUSD": ("\U0001f4b6", "primary"),
+    "GBPUSD": ("\U0001f4b7", "success"),
+    "USDJPY": ("\U0001f4b4", "danger"),
+    "AUDUSD": ("\U0001f1e6\U0001f1fa", "success"),
+    "USDCAD": ("\U0001f1e8\U0001f1e6", "primary"),
+}
 
 def http_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -134,8 +139,6 @@ def vhabuk(candles):
             "signal": signal, "candle_ts": prev[0], "doji": is_doji}
 
 def fmt_price(key, p):
-    if key in ("ETHUSD",):
-        return f"{p:,.2f}"
     if key == "USDJPY":
         return f"{p:.3f}"
     return f"{p:.5f}"
@@ -156,12 +159,8 @@ def signal_message(key):
     candle_time = datetime.fromtimestamp(r["candle_ts"], DHAKA).strftime("%I:%M %p")
     emoji = "\U0001f7e2" if r["signal"].startswith("UP") else "\U0001f534" if r["signal"].startswith("DOWN") else "\u23f3"
     return (f"\U0001f4ca <b>{label}</b>\n"
-            f"{emoji} <b>{r['signal']}</b>\n\n"
-            f"Price: <b>{fmt_price(key, r['price'])}</b>\n"
-            f"Trend: {r['trend'].title()}\n"
-            f"Score: UP {r['up']} \u00b7 DOWN {r['down']}\n"
-            f"\U0001f550 {candle_time}\n\n"
-            f"<i>Demo first \u00b7 win not guaranteed</i>")
+            f"{emoji} Next candle: <b>{r['signal']}</b>\n"
+            f"Price: <b>{fmt_price(key, r['price'])}</b> \u00b7 \U0001f550 {candle_time}")
 
 # ── Telegram ─────────────────────────────────────────────────────────────
 def tg(method, payload):
@@ -176,7 +175,8 @@ def menu_keyboard():
     for i in range(0, len(ORDER), 2):
         row = []
         for key in ORDER[i:i+2]:
-            row.append({"text": ASSETS[key][0], "callback_data": f"sig:{key}"})
+            emoji, style = BUTTON_LOOK[key]
+            row.append({"text": f"{emoji} {ASSETS[key][0]}", "callback_data": f"sig:{key}", "style": style})
         rows.append(row)
     return {"inline_keyboard": rows}
 
